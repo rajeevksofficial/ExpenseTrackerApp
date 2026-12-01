@@ -6,6 +6,8 @@ import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.LayoutInflater
 import android.view.View
 import android.widget.ArrayAdapter
@@ -28,12 +30,19 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityMainBinding
     private lateinit var dbHelper: ExpenseDatabaseHelper
     private lateinit var expenseAdapter: ExpenseAdapter
+
+    private val backgroundExecutor = Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val loadGeneration = AtomicInteger(0)
+    private var suppressSearchListener = false
 
     private val importCsvLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -44,6 +53,14 @@ class MainActivity : AppCompatActivity() {
     private var currentPeriod = ViewPeriod.MONTHLY
     private val calendar = Calendar.getInstance()
     private var currentPeriodExpenses: List<Expense> = emptyList()
+
+    private val selectedTabBg by lazy { ContextCompat.getDrawable(this, R.drawable.bg_tab_selected) }
+    private val selectedTabTextColor by lazy { ContextCompat.getColor(this, R.color.white) }
+    private val unselectedTabTextColor by lazy { ContextCompat.getColor(this, R.color.text_secondary) }
+    private val totalSpentRedColor by lazy { ContextCompat.getColor(this, R.color.total_spent_red) }
+    private val primaryColor by lazy { ContextCompat.getColor(this, R.color.primary) }
+    private val textPrimaryColor by lazy { ContextCompat.getColor(this, R.color.text_primary) }
+    private val textMutedColor by lazy { ContextCompat.getColor(this, R.color.text_muted) }
 
     private val categories = arrayOf(
         "Food & Dining",
@@ -71,12 +88,20 @@ class MainActivity : AppCompatActivity() {
         setContentView(binding.root)
 
         dbHelper = ExpenseDatabaseHelper(this)
-        dbHelper.seedSampleDataIfEmpty()
+        backgroundExecutor.execute {
+            dbHelper.seedSampleDataIfEmpty()
+        }
 
         setupRecyclerView()
         setupListeners()
         updateTabSelectionUI()
         loadExpenses()
+    }
+
+    override fun onDestroy() {
+        mainHandler.removeCallbacksAndMessages(null)
+        backgroundExecutor.shutdownNow()
+        super.onDestroy()
     }
 
     private fun setupRecyclerView() {
@@ -92,36 +117,23 @@ class MainActivity : AppCompatActivity() {
         binding.rvExpenses.apply {
             layoutManager = LinearLayoutManager(this@MainActivity)
             adapter = expenseAdapter
+            itemAnimator = null
+            setHasFixedSize(true)
         }
     }
 
     private fun setupListeners() {
         // Tab clicks
         binding.tabDaily.setOnClickListener {
-            if (currentPeriod != ViewPeriod.DAILY) {
-                currentPeriod = ViewPeriod.DAILY
-                binding.etSearchTransactions.text?.clear()
-                updateTabSelectionUI()
-                loadExpenses()
-            }
+            switchPeriod(ViewPeriod.DAILY)
         }
 
         binding.tabMonthly.setOnClickListener {
-            if (currentPeriod != ViewPeriod.MONTHLY) {
-                currentPeriod = ViewPeriod.MONTHLY
-                binding.etSearchTransactions.text?.clear()
-                updateTabSelectionUI()
-                loadExpenses()
-            }
+            switchPeriod(ViewPeriod.MONTHLY)
         }
 
         binding.tabYearly.setOnClickListener {
-            if (currentPeriod != ViewPeriod.YEARLY) {
-                currentPeriod = ViewPeriod.YEARLY
-                binding.etSearchTransactions.text?.clear()
-                updateTabSelectionUI()
-                loadExpenses()
-            }
+            switchPeriod(ViewPeriod.YEARLY)
         }
 
         // Period navigation buttons
@@ -169,7 +181,9 @@ class MainActivity : AppCompatActivity() {
         binding.etSearchTransactions.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-                filterAndDisplayTransactions()
+                if (!suppressSearchListener) {
+                    filterAndDisplayTransactions()
+                }
             }
             override fun afterTextChanged(s: Editable?) {}
         })
@@ -185,44 +199,50 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun clearSearchSafely() {
+        val editable = binding.etSearchTransactions.text
+        if (!editable.isNullOrEmpty()) {
+            suppressSearchListener = true
+            editable.clear()
+            suppressSearchListener = false
+            binding.btnClearSearch.visibility = View.GONE
+        }
+    }
+
+    private fun resetScrollPosition() {
+        binding.appBarDashboard.setExpanded(true, false)
+        binding.rvExpenses.scrollToPosition(0)
+    }
+
+    private fun switchPeriod(targetPeriod: ViewPeriod) {
+        if (currentPeriod == targetPeriod) return
+        currentPeriod = targetPeriod
+        clearSearchSafely()
+        updateTabSelectionUI()
+        resetScrollPosition()
+        loadExpenses()
+    }
+
     private fun navigatePeriod(direction: Int) {
         when (currentPeriod) {
             ViewPeriod.DAILY -> calendar.add(Calendar.DAY_OF_YEAR, direction)
             ViewPeriod.MONTHLY -> calendar.add(Calendar.MONTH, direction)
             ViewPeriod.YEARLY -> calendar.add(Calendar.YEAR, direction)
         }
-        binding.etSearchTransactions.text?.clear()
+        clearSearchSafely()
+        resetScrollPosition()
         loadExpenses()
     }
 
     private fun updateTabSelectionUI() {
-        val selectedBg = ContextCompat.getDrawable(this, R.drawable.bg_tab_selected)
-        val selectedTextColor = ContextCompat.getColor(this, R.color.white)
-        val unselectedTextColor = ContextCompat.getColor(this, R.color.text_secondary)
+        binding.tabDaily.background = if (currentPeriod == ViewPeriod.DAILY) selectedTabBg else null
+        binding.tabDaily.setTextColor(if (currentPeriod == ViewPeriod.DAILY) selectedTabTextColor else unselectedTabTextColor)
 
-        // Reset all
-        binding.tabDaily.background = null
-        binding.tabDaily.setTextColor(unselectedTextColor)
-        binding.tabMonthly.background = null
-        binding.tabMonthly.setTextColor(unselectedTextColor)
-        binding.tabYearly.background = null
-        binding.tabYearly.setTextColor(unselectedTextColor)
+        binding.tabMonthly.background = if (currentPeriod == ViewPeriod.MONTHLY) selectedTabBg else null
+        binding.tabMonthly.setTextColor(if (currentPeriod == ViewPeriod.MONTHLY) selectedTabTextColor else unselectedTabTextColor)
 
-        // Highlight selected
-        when (currentPeriod) {
-            ViewPeriod.DAILY -> {
-                binding.tabDaily.background = selectedBg
-                binding.tabDaily.setTextColor(selectedTextColor)
-            }
-            ViewPeriod.MONTHLY -> {
-                binding.tabMonthly.background = selectedBg
-                binding.tabMonthly.setTextColor(selectedTextColor)
-            }
-            ViewPeriod.YEARLY -> {
-                binding.tabYearly.background = selectedBg
-                binding.tabYearly.setTextColor(selectedTextColor)
-            }
-        }
+        binding.tabYearly.background = if (currentPeriod == ViewPeriod.YEARLY) selectedTabBg else null
+        binding.tabYearly.setTextColor(if (currentPeriod == ViewPeriod.YEARLY) selectedTabTextColor else unselectedTabTextColor)
     }
 
     private fun getDateRange(): Triple<Long, Long, String> {
@@ -230,79 +250,129 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun getMonthColor(monthIndex: Int): Int {
-        return when (monthIndex % 12) {
-            0 -> Color.parseColor("#06B6D4") // Jan: Cyan
-            1 -> Color.parseColor("#EC4899") // Feb: Rose Pink
-            2 -> Color.parseColor("#10B981") // Mar: Emerald
-            3 -> Color.parseColor("#14B8A6") // Apr: Teal
-            4 -> Color.parseColor("#F59E0B") // May: Golden Amber
-            5 -> Color.parseColor("#F97316") // Jun: Sunset Orange
-            6 -> Color.parseColor("#E11D48") // Jul: Crimson Red
-            7 -> Color.parseColor("#6366F1") // Aug: Electric Indigo
-            8 -> Color.parseColor("#8B5CF6") // Sep: Vivid Violet
-            9 -> Color.parseColor("#A855F7") // Oct: Neon Purple
-            10 -> Color.parseColor("#3B82F6") // Nov: Royal Blue
-            11 -> Color.parseColor("#EF4444") // Dec: Coral Red
-            else -> Color.parseColor("#10B981")
-        }
+        return MONTH_COLORS[monthIndex % MONTH_COLORS.size]
     }
 
     private fun loadExpenses() {
-        val (startTime, endTime, periodTitle) = getDateRange()
-        binding.tvCurrentPeriodTitle.text = periodTitle
+        val requestId = loadGeneration.incrementAndGet()
+        val periodSnapshot = currentPeriod
+        val (startTime, endTime, periodTitle) = getPeriodDateRange(calendar, periodSnapshot)
+        val yearSnapshot = calendar.get(Calendar.YEAR)
+        val daysInMonthSnapshot = calendar.getActualMaximum(Calendar.DAY_OF_MONTH)
+        val currencySymbol = CurrencyManager.getCurrencySymbol(this)
+        val isGroupedMonthly = CurrencyManager.isGroupByDateEnabled(this)
 
-        val expenses = dbHelper.getExpensesByDateRange(startTime, endTime)
+        // Update period title and period-specific card visibility immediately for zero-lag response
+        binding.tvCurrentPeriodTitle.text = periodTitle
+        if (periodSnapshot != ViewPeriod.YEARLY) {
+            binding.cardMonthlyBreakdown.visibility = View.GONE
+        }
+        if (periodSnapshot == ViewPeriod.DAILY) {
+            binding.layoutAverageMetric.visibility = View.GONE
+        }
+
+        backgroundExecutor.execute {
+            if (requestId != loadGeneration.get()) return@execute
+
+            val expenses = dbHelper.getExpensesByDateRange(startTime, endTime)
+            if (requestId != loadGeneration.get()) return@execute
+
+            val summaries = dbHelper.getCategorySummaryFromExpenses(expenses)
+            val monthlySummaries = if (periodSnapshot == ViewPeriod.YEARLY) {
+                dbHelper.getMonthlySummaryForYear(yearSnapshot, expenses)
+            } else {
+                emptyList()
+            }
+
+            val shouldGroup = (periodSnapshot == ViewPeriod.MONTHLY && isGroupedMonthly)
+            val prebuiltDisplayItems = ExpenseAdapter.buildDisplayItems(expenses, shouldGroup)
+
+            if (requestId != loadGeneration.get()) return@execute
+
+            mainHandler.post {
+                if (isDestroyed || isFinishing || requestId != loadGeneration.get()) return@post
+                applyLoadedExpenses(
+                    period = periodSnapshot,
+                    expenses = expenses,
+                    summaries = summaries,
+                    monthlySummaries = monthlySummaries,
+                    prebuiltDisplayItems = prebuiltDisplayItems,
+                    daysInMonth = daysInMonthSnapshot,
+                    currencySymbol = currencySymbol,
+                    isGroupedMonthly = isGroupedMonthly
+                )
+            }
+        }
+    }
+
+    private fun applyLoadedExpenses(
+        period: ViewPeriod,
+        expenses: List<Expense>,
+        summaries: List<CategorySummary>,
+        monthlySummaries: List<MonthSummary>,
+        prebuiltDisplayItems: List<TransactionListItem>,
+        daysInMonth: Int,
+        currencySymbol: String,
+        isGroupedMonthly: Boolean
+    ) {
         currentPeriodExpenses = expenses
-        val summaries = dbHelper.getCategorySummaryFromExpenses(expenses)
 
         val totalAmount = expenses.sumOf { it.amount }
-        binding.tvTotalAmount.text = CurrencyManager.formatAmount(this, totalAmount)
-        binding.tvTotalAmount.setTextColor(ContextCompat.getColor(this, R.color.total_spent_red))
+        binding.tvTotalAmount.text = CurrencyManager.formatAmountWithSymbol(currencySymbol, totalAmount)
+        binding.tvTotalAmount.setTextColor(totalSpentRedColor)
         binding.tvTransactionCount.text = "${expenses.size} records"
 
         val topCategory = summaries.firstOrNull()?.category ?: "None"
         binding.tvTopCategory.text = topCategory
 
         // Configure Average Metric in Monthly (Average/Day) and Yearly (Average/Month)
-        when (currentPeriod) {
+        when (period) {
             ViewPeriod.DAILY -> {
                 binding.layoutAverageMetric.visibility = View.GONE
             }
             ViewPeriod.MONTHLY -> {
                 binding.layoutAverageMetric.visibility = View.VISIBLE
                 binding.tvAverageLabel.text = getString(R.string.average_per_day)
-                val daysInMonth = calendar.getActualMaximum(Calendar.DAY_OF_MONTH)
                 val avgPerDay = if (daysInMonth > 0) totalAmount / daysInMonth else 0.0
-                binding.tvAverageAmount.text = CurrencyManager.formatAmount(this, avgPerDay)
+                binding.tvAverageAmount.text = CurrencyManager.formatAmountWithSymbol(currencySymbol, avgPerDay)
             }
             ViewPeriod.YEARLY -> {
                 binding.layoutAverageMetric.visibility = View.VISIBLE
                 binding.tvAverageLabel.text = getString(R.string.average_per_month)
                 val avgPerMonth = totalAmount / 12.0
-                binding.tvAverageAmount.text = CurrencyManager.formatAmount(this, avgPerMonth)
+                binding.tvAverageAmount.text = CurrencyManager.formatAmountWithSymbol(currencySymbol, avgPerMonth)
             }
         }
 
-        binding.tvTransactionsHeader.text = "Transactions (${expenses.size})"
-
         // Configure Group View Toggle Button in Monthly view
-        if (currentPeriod == ViewPeriod.MONTHLY && expenses.isNotEmpty()) {
+        if (period == ViewPeriod.MONTHLY && expenses.isNotEmpty()) {
             binding.btnToggleGroupView.visibility = View.VISIBLE
-            val isGrouped = CurrencyManager.isGroupByDateEnabled(this)
-            if (isGrouped) {
+            if (isGroupedMonthly) {
                 binding.btnToggleGroupView.text = "Grouped by Date"
                 binding.btnToggleGroupView.setBackgroundResource(R.drawable.bg_month_badge_active)
-                binding.btnToggleGroupView.setTextColor(ContextCompat.getColor(this, R.color.primary))
+                binding.btnToggleGroupView.setTextColor(primaryColor)
             } else {
                 binding.btnToggleGroupView.text = "Flat List"
                 binding.btnToggleGroupView.setBackgroundResource(R.drawable.bg_month_badge)
-                binding.btnToggleGroupView.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
+                binding.btnToggleGroupView.setTextColor(unselectedTabTextColor)
             }
         } else {
             binding.btnToggleGroupView.visibility = View.GONE
         }
 
-        // Populate Category Breakdown Cards (with View Recycling)
+        renderCategoryBreakdown(summaries, currencySymbol)
+        renderMonthlyBreakdown(period, monthlySummaries, currencySymbol)
+
+        val currentQuery = binding.etSearchTransactions.text?.toString()?.trim() ?: ""
+        filterAndDisplayTransactions(
+            precomputedDisplayItems = if (currentQuery.isEmpty()) prebuiltDisplayItems else null
+        )
+    }
+
+    private fun renderCategoryBreakdown(
+        summaries: List<CategorySummary>,
+        currencySymbol: String
+    ) {
         val neededCatCount = summaries.size
         val currentCatChildCount = binding.layoutCategoryList.childCount
         if (neededCatCount > 0) {
@@ -310,6 +380,7 @@ class MainActivity : AppCompatActivity() {
             if (currentCatChildCount > neededCatCount) {
                 binding.layoutCategoryList.removeViews(neededCatCount, currentCatChildCount - neededCatCount)
             }
+            val pillRadius = ExpenseAdapter.dpToPx(this, 6f)
             for (i in 0 until neededCatCount) {
                 val summary = summaries[i]
                 val itemBinding = if (i < currentCatChildCount) {
@@ -327,148 +398,154 @@ class MainActivity : AppCompatActivity() {
 
                 itemBinding.tvCategoryName.text = summary.category
                 itemBinding.tvCategoryPercent.text = String.format(Locale.US, "%.1f%%", summary.percentage)
-                itemBinding.tvCategoryAmount.text = CurrencyManager.formatAmount(this, summary.totalAmount)
+                itemBinding.tvCategoryAmount.text = CurrencyManager.formatAmountWithSymbol(currencySymbol, summary.totalAmount)
                 itemBinding.progressCategory.progress = summary.percentage.toInt().coerceAtLeast(1)
 
-                // Category indicator dot
-                val dotDrawable = GradientDrawable().apply {
-                    shape = GradientDrawable.OVAL
-                    setColor(catColor)
-                }
-                itemBinding.viewCategoryDot.background = dotDrawable
+                val dotDrawable = (itemBinding.viewCategoryDot.background as? GradientDrawable)
+                    ?: GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        itemBinding.viewCategoryDot.background = this
+                    }
+                dotDrawable.setColor(catColor)
 
-                // Category percentage pill tag
-                val pillBg = GradientDrawable().apply {
-                    shape = GradientDrawable.RECTANGLE
-                    cornerRadius = ExpenseAdapter.dpToPx(this@MainActivity, 6f)
-                    setColor(ExpenseAdapter.getTintedColor(catColor, 0.16f))
-                }
-                itemBinding.tvCategoryPercent.background = pillBg
+                val pillBg = (itemBinding.tvCategoryPercent.background as? GradientDrawable)
+                    ?: GradientDrawable().apply {
+                        shape = GradientDrawable.RECTANGLE
+                        cornerRadius = pillRadius
+                        itemBinding.tvCategoryPercent.background = this
+                    }
+                pillBg.setColor(ExpenseAdapter.getTintedColor(catColor, 0.16f))
                 itemBinding.tvCategoryPercent.setTextColor(catColor)
 
-                // Progress bar tint
                 itemBinding.progressCategory.progressTintList = ColorStateList.valueOf(catColor)
             }
         } else {
             binding.layoutCategoryList.removeAllViews()
             binding.cardCategoryBreakdown.visibility = View.GONE
         }
-
-        // Populate Month-wise Total Amount Spent Card (in Yearly View with View Recycling)
-        if (currentPeriod == ViewPeriod.YEARLY) {
-            val year = calendar.get(Calendar.YEAR)
-            val monthlySummaries = dbHelper.getMonthlySummaryForYear(year, expenses)
-            val hasYearlyExpenses = monthlySummaries.any { it.totalAmount > 0.0 }
-
-            if (hasYearlyExpenses) {
-                binding.cardMonthlyBreakdown.visibility = View.VISIBLE
-                val activeMonthsCount = monthlySummaries.count { it.totalAmount > 0.0 }
-                binding.tvMonthlyBreakdownSubtitle.text = "$activeMonthsCount active month${if (activeMonthsCount > 1) "s" else ""}"
-
-                val maxMonthAmount = monthlySummaries.maxOfOrNull { it.totalAmount }?.takeIf { it > 0.0 } ?: 1.0
-                val currentMonthChildCount = binding.layoutMonthlyList.childCount
-
-                for (m in 0..11) {
-                    val monthSummary = monthlySummaries[m]
-                    val itemBinding = if (m < currentMonthChildCount) {
-                        ItemMonthSummaryBinding.bind(binding.layoutMonthlyList.getChildAt(m))
-                    } else {
-                        val inflated = ItemMonthSummaryBinding.inflate(
-                            layoutInflater,
-                            binding.layoutMonthlyList,
-                            false
-                        )
-                        binding.layoutMonthlyList.addView(inflated.root)
-                        inflated
-                    }
-
-                    val monthColor = getMonthColor(monthSummary.monthIndex)
-                    itemBinding.tvMonthBadge.text = monthSummary.monthShortName
-                    itemBinding.tvMonthName.text = monthSummary.monthName
-
-                    if (monthSummary.totalAmount > 0.0) {
-                        // Highlight top spending month
-                        val isTopMonth = (monthSummary.totalAmount == maxMonthAmount && maxMonthAmount > 0.0 && activeMonthsCount > 1)
-                        if (isTopMonth) {
-                            itemBinding.tvMonthHighlight.visibility = View.VISIBLE
-                            val goldDrawable = GradientDrawable().apply {
-                                shape = GradientDrawable.RECTANGLE
-                                cornerRadius = ExpenseAdapter.dpToPx(this@MainActivity, 4f)
-                                setColor(Color.parseColor("#33FBBF24"))
-                                setStroke(ExpenseAdapter.dpToPx(this@MainActivity, 1f).toInt(), Color.parseColor("#FBBF24"))
-                            }
-                            itemBinding.tvMonthHighlight.background = goldDrawable
-                        } else {
-                            itemBinding.tvMonthHighlight.visibility = View.GONE
-                        }
-
-                        // Month Badge Pill with month-specific color and border
-                        val badgeBg = GradientDrawable().apply {
-                            shape = GradientDrawable.RECTANGLE
-                            cornerRadius = ExpenseAdapter.dpToPx(this@MainActivity, 12f)
-                            setColor(ExpenseAdapter.getTintedColor(monthColor, 0.18f))
-                            setStroke(ExpenseAdapter.dpToPx(this@MainActivity, 1.5f).toInt(), monthColor)
-                        }
-                        itemBinding.tvMonthBadge.background = badgeBg
-                        itemBinding.tvMonthBadge.setTextColor(monthColor)
-
-                        // Month Amount & Count
-                        itemBinding.tvMonthAmount.text = CurrencyManager.formatAmount(this@MainActivity, monthSummary.totalAmount)
-                        itemBinding.tvMonthAmount.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_primary))
-
-                        // Month Percentage Pill
-                        itemBinding.tvMonthPercent.text = String.format(Locale.US, "%.1f%%", monthSummary.percentage)
-                        val pctBg = GradientDrawable().apply {
-                            shape = GradientDrawable.RECTANGLE
-                            cornerRadius = ExpenseAdapter.dpToPx(this@MainActivity, 6f)
-                            setColor(ExpenseAdapter.getTintedColor(monthColor, 0.16f))
-                        }
-                        itemBinding.tvMonthPercent.background = pctBg
-                        itemBinding.tvMonthPercent.setTextColor(monthColor)
-
-                        itemBinding.tvMonthCount.text = "${monthSummary.transactionCount} transaction${if (monthSummary.transactionCount > 1) "s" else ""}"
-
-                        val progressPct = ((monthSummary.totalAmount / maxMonthAmount) * 100).toInt().coerceIn(5, 100)
-                        itemBinding.progressMonth.progress = progressPct
-                        itemBinding.progressMonth.progressTintList = ColorStateList.valueOf(monthColor)
-
-                        itemBinding.ivMonthArrow.imageTintList = ColorStateList.valueOf(monthColor)
-                        itemBinding.ivMonthArrow.alpha = 0.85f
-                    } else {
-                        itemBinding.tvMonthHighlight.visibility = View.GONE
-                        itemBinding.tvMonthBadge.setBackgroundResource(R.drawable.bg_month_badge)
-                        itemBinding.tvMonthBadge.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_muted))
-                        itemBinding.tvMonthAmount.text = CurrencyManager.formatAmount(this@MainActivity, 0.0)
-                        itemBinding.tvMonthAmount.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_muted))
-                        itemBinding.tvMonthPercent.text = "0%"
-                        itemBinding.tvMonthPercent.background = null
-                        itemBinding.tvMonthPercent.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_muted))
-                        itemBinding.tvMonthCount.text = getString(R.string.no_expenses_month)
-                        itemBinding.progressMonth.progress = 0
-                        itemBinding.ivMonthArrow.imageTintList = null
-                        itemBinding.ivMonthArrow.alpha = 0.25f
-                    }
-
-                    // Tapping any month switches view to that month in Monthly mode
-                    itemBinding.root.setOnClickListener {
-                        calendar.set(Calendar.MONTH, monthSummary.monthIndex)
-                        currentPeriod = ViewPeriod.MONTHLY
-                        binding.etSearchTransactions.text?.clear()
-                        updateTabSelectionUI()
-                        loadExpenses()
-                    }
-                }
-            } else {
-                binding.cardMonthlyBreakdown.visibility = View.GONE
-            }
-        } else {
-            binding.cardMonthlyBreakdown.visibility = View.GONE
-        }
-
-        filterAndDisplayTransactions()
     }
 
-    private fun filterAndDisplayTransactions() {
+    private fun renderMonthlyBreakdown(
+        period: ViewPeriod,
+        monthlySummaries: List<MonthSummary>,
+        currencySymbol: String
+    ) {
+        if (period != ViewPeriod.YEARLY) {
+            binding.cardMonthlyBreakdown.visibility = View.GONE
+            return
+        }
+
+        val hasYearlyExpenses = monthlySummaries.any { it.totalAmount > 0.0 }
+        if (!hasYearlyExpenses) {
+            binding.cardMonthlyBreakdown.visibility = View.GONE
+            return
+        }
+
+        binding.cardMonthlyBreakdown.visibility = View.VISIBLE
+        val activeMonthsCount = monthlySummaries.count { it.totalAmount > 0.0 }
+        binding.tvMonthlyBreakdownSubtitle.text = "$activeMonthsCount active month${if (activeMonthsCount > 1) "s" else ""}"
+
+        val maxMonthAmount = monthlySummaries.maxOfOrNull { it.totalAmount }?.takeIf { it > 0.0 } ?: 1.0
+        val currentMonthChildCount = binding.layoutMonthlyList.childCount
+        val badgeRadius = ExpenseAdapter.dpToPx(this, 12f)
+        val badgeStroke = ExpenseAdapter.dpToPx(this, 1.5f).toInt()
+        val pctRadius = ExpenseAdapter.dpToPx(this, 6f)
+        val highlightRadius = ExpenseAdapter.dpToPx(this, 4f)
+        val highlightStroke = ExpenseAdapter.dpToPx(this, 1f).toInt()
+
+        for (m in 0..11) {
+            val monthSummary = monthlySummaries[m]
+            val itemBinding = if (m < currentMonthChildCount) {
+                ItemMonthSummaryBinding.bind(binding.layoutMonthlyList.getChildAt(m))
+            } else {
+                val inflated = ItemMonthSummaryBinding.inflate(
+                    layoutInflater,
+                    binding.layoutMonthlyList,
+                    false
+                )
+                inflated.root.tag = monthSummary.monthIndex
+                inflated.root.setOnClickListener { clickedView ->
+                    val targetMonth = clickedView.tag as? Int ?: return@setOnClickListener
+                    calendar.set(Calendar.MONTH, targetMonth)
+                    switchPeriod(ViewPeriod.MONTHLY)
+                }
+                binding.layoutMonthlyList.addView(inflated.root)
+                inflated
+            }
+
+            itemBinding.root.tag = monthSummary.monthIndex
+            val monthColor = getMonthColor(monthSummary.monthIndex)
+            itemBinding.tvMonthBadge.text = monthSummary.monthShortName
+            itemBinding.tvMonthName.text = monthSummary.monthName
+
+            if (monthSummary.totalAmount > 0.0) {
+                val isTopMonth = (monthSummary.totalAmount == maxMonthAmount && maxMonthAmount > 0.0 && activeMonthsCount > 1)
+                if (isTopMonth) {
+                    itemBinding.tvMonthHighlight.visibility = View.VISIBLE
+                    val goldDrawable = (itemBinding.tvMonthHighlight.background as? GradientDrawable)
+                        ?: GradientDrawable().apply {
+                            shape = GradientDrawable.RECTANGLE
+                            cornerRadius = highlightRadius
+                            setColor(0x33FBBF24)
+                            setStroke(highlightStroke, 0xFFFBBF24.toInt())
+                            itemBinding.tvMonthHighlight.background = this
+                        }
+                    itemBinding.tvMonthHighlight.background = goldDrawable
+                } else {
+                    itemBinding.tvMonthHighlight.visibility = View.GONE
+                }
+
+                val badgeBg = (itemBinding.tvMonthBadge.background as? GradientDrawable)
+                    ?: GradientDrawable().apply {
+                        shape = GradientDrawable.RECTANGLE
+                        cornerRadius = badgeRadius
+                        itemBinding.tvMonthBadge.background = this
+                    }
+                badgeBg.setColor(ExpenseAdapter.getTintedColor(monthColor, 0.18f))
+                badgeBg.setStroke(badgeStroke, monthColor)
+                itemBinding.tvMonthBadge.setTextColor(monthColor)
+
+                itemBinding.tvMonthAmount.text = CurrencyManager.formatAmountWithSymbol(currencySymbol, monthSummary.totalAmount)
+                itemBinding.tvMonthAmount.setTextColor(textPrimaryColor)
+
+                itemBinding.tvMonthPercent.text = String.format(Locale.US, "%.1f%%", monthSummary.percentage)
+                val pctBg = (itemBinding.tvMonthPercent.background as? GradientDrawable)
+                    ?: GradientDrawable().apply {
+                        shape = GradientDrawable.RECTANGLE
+                        cornerRadius = pctRadius
+                        itemBinding.tvMonthPercent.background = this
+                    }
+                pctBg.setColor(ExpenseAdapter.getTintedColor(monthColor, 0.16f))
+                itemBinding.tvMonthPercent.setTextColor(monthColor)
+
+                itemBinding.tvMonthCount.text = "${monthSummary.transactionCount} transaction${if (monthSummary.transactionCount > 1) "s" else ""}"
+
+                val progressPct = ((monthSummary.totalAmount / maxMonthAmount) * 100).toInt().coerceIn(5, 100)
+                itemBinding.progressMonth.progress = progressPct
+                itemBinding.progressMonth.progressTintList = ColorStateList.valueOf(monthColor)
+
+                itemBinding.ivMonthArrow.imageTintList = ColorStateList.valueOf(monthColor)
+                itemBinding.ivMonthArrow.alpha = 0.85f
+            } else {
+                itemBinding.tvMonthHighlight.visibility = View.GONE
+                itemBinding.tvMonthBadge.setBackgroundResource(R.drawable.bg_month_badge)
+                itemBinding.tvMonthBadge.setTextColor(textMutedColor)
+                itemBinding.tvMonthAmount.text = CurrencyManager.formatAmountWithSymbol(currencySymbol, 0.0)
+                itemBinding.tvMonthAmount.setTextColor(textMutedColor)
+                itemBinding.tvMonthPercent.text = "0%"
+                itemBinding.tvMonthPercent.background = null
+                itemBinding.tvMonthPercent.setTextColor(textMutedColor)
+                itemBinding.tvMonthCount.text = getString(R.string.no_expenses_month)
+                itemBinding.progressMonth.progress = 0
+                itemBinding.ivMonthArrow.imageTintList = null
+                itemBinding.ivMonthArrow.alpha = 0.25f
+            }
+        }
+    }
+
+    private fun filterAndDisplayTransactions(
+        precomputedDisplayItems: List<TransactionListItem>? = null
+    ) {
         val query = binding.etSearchTransactions.text?.toString()?.trim() ?: ""
         val isSearchApplicable = (currentPeriod == ViewPeriod.MONTHLY || currentPeriod == ViewPeriod.YEARLY)
 
@@ -498,22 +575,29 @@ class MainActivity : AppCompatActivity() {
 
         // Handle Empty state vs Search empty state vs RecyclerView
         if (currentPeriodExpenses.isEmpty()) {
+            binding.scrollEmptyStates.visibility = View.VISIBLE
             binding.layoutEmptyState.visibility = View.VISIBLE
             binding.layoutSearchEmptyState.visibility = View.GONE
             binding.rvExpenses.visibility = View.GONE
         } else if (filteredExpenses.isEmpty()) {
+            binding.scrollEmptyStates.visibility = View.VISIBLE
             binding.layoutEmptyState.visibility = View.GONE
             binding.layoutSearchEmptyState.visibility = View.VISIBLE
             binding.tvSearchEmptyQuery.text = "No records match \"$query\""
             binding.rvExpenses.visibility = View.GONE
         } else {
+            binding.scrollEmptyStates.visibility = View.GONE
             binding.layoutEmptyState.visibility = View.GONE
             binding.layoutSearchEmptyState.visibility = View.GONE
             binding.rvExpenses.visibility = View.VISIBLE
 
             val currencySymbol = CurrencyManager.getCurrencySymbol(this)
-            val shouldGroup = (currentPeriod == ViewPeriod.MONTHLY && CurrencyManager.isGroupByDateEnabled(this))
-            expenseAdapter.updateList(filteredExpenses, groupByDate = shouldGroup, currency = currencySymbol)
+            if (precomputedDisplayItems != null) {
+                expenseAdapter.submitPrebuiltList(precomputedDisplayItems, currency = currencySymbol)
+            } else {
+                val shouldGroup = (currentPeriod == ViewPeriod.MONTHLY && CurrencyManager.isGroupByDateEnabled(this))
+                expenseAdapter.updateList(filteredExpenses, groupByDate = shouldGroup, currency = currencySymbol)
+            }
         }
     }
 
@@ -1021,6 +1105,21 @@ class MainActivity : AppCompatActivity() {
     }
 
     companion object {
+        private val MONTH_COLORS = intArrayOf(
+            0xFF06B6D4.toInt(), // Jan: Cyan
+            0xFFEC4899.toInt(), // Feb: Rose Pink
+            0xFF10B981.toInt(), // Mar: Emerald
+            0xFF14B8A6.toInt(), // Apr: Teal
+            0xFFF59E0B.toInt(), // May: Golden Amber
+            0xFFF97316.toInt(), // Jun: Sunset Orange
+            0xFFE11D48.toInt(), // Jul: Crimson Red
+            0xFF6366F1.toInt(), // Aug: Electric Indigo
+            0xFF8B5CF6.toInt(), // Sep: Vivid Violet
+            0xFFA855F7.toInt(), // Oct: Neon Purple
+            0xFF3B82F6.toInt(), // Nov: Royal Blue
+            0xFFEF4444.toInt()  // Dec: Coral Red
+        )
+
         fun getPeriodDateRange(baseCalendar: Calendar, period: ViewPeriod): Triple<Long, Long, String> {
             val cal = baseCalendar.clone() as Calendar
 

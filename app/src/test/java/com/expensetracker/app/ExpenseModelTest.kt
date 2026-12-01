@@ -377,6 +377,40 @@ class ExpenseModelTest {
         assertEquals("Year_2026", PdfReportExporter.sanitizePeriodForFilename("Year 2026"))
         assertEquals("Report", PdfReportExporter.sanitizePeriodForFilename("   "))
     }
+
+    @Test
+    fun testExpenseAdapterBuildDisplayItemsGroupedAndFlat() {
+        val cal = Calendar.getInstance().apply {
+            set(2026, Calendar.DECEMBER, 10, 14, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val dec10Afternoon = cal.timeInMillis
+        cal.set(Calendar.HOUR_OF_DAY, 9)
+        val dec10Morning = cal.timeInMillis
+        cal.set(Calendar.DAY_OF_MONTH, 9)
+        val dec9Morning = cal.timeInMillis
+
+        val expenses = listOf(
+            Expense(1, "Lunch", 25.0, "Food & Dining", dec10Afternoon),
+            Expense(2, "Coffee", 5.0, "Food & Dining", dec10Morning),
+            Expense(3, "Metro", 12.0, "Transportation", dec9Morning)
+        )
+
+        val flat = ExpenseAdapter.buildDisplayItems(expenses, groupByDate = false)
+        assertEquals(3, flat.size)
+        assertTrue(flat.all { it is TransactionListItem.ExpenseItem && !it.isGrouped })
+
+        val grouped = ExpenseAdapter.buildDisplayItems(expenses, groupByDate = true)
+        // 2 date headers + 3 expense items = 5 rows
+        assertEquals(5, grouped.size)
+        val firstHeader = grouped[0] as TransactionListItem.DateHeader
+        assertEquals(2, firstHeader.count)
+        assertEquals(30.0, firstHeader.totalAmount, 0.001)
+
+        val secondHeader = grouped[3] as TransactionListItem.DateHeader
+        assertEquals(1, secondHeader.count)
+        assertEquals(12.0, secondHeader.totalAmount, 0.001)
+    }
 }
 
 
