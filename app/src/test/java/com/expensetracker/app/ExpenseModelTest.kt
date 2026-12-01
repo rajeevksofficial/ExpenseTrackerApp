@@ -339,6 +339,44 @@ class ExpenseModelTest {
         assertFalse(MainActivity.matchesSearch(expense, "UPI"))
         assertFalse(MainActivity.matchesSearch(expense, "Transportation"))
     }
+
+    @Test
+    fun testMonthDateRangeCoversEntireMonthFromAnyDay() {
+        val midMonthCal = Calendar.getInstance().apply {
+            set(2026, Calendar.DECEMBER, 15, 14, 35, 22)
+            set(Calendar.MILLISECOND, 500)
+        }
+
+        val (start, end, title) = MainActivity.getMonthDateRange(midMonthCal)
+
+        val startCal = Calendar.getInstance().apply { timeInMillis = start }
+        assertEquals(2026, startCal.get(Calendar.YEAR))
+        assertEquals(Calendar.DECEMBER, startCal.get(Calendar.MONTH))
+        assertEquals(1, startCal.get(Calendar.DAY_OF_MONTH))
+        assertEquals(0, startCal.get(Calendar.HOUR_OF_DAY))
+        assertEquals(0, startCal.get(Calendar.MINUTE))
+        assertEquals(0, startCal.get(Calendar.SECOND))
+        assertEquals(0, startCal.get(Calendar.MILLISECOND))
+
+        val endCal = Calendar.getInstance().apply { timeInMillis = end }
+        assertEquals(2026, endCal.get(Calendar.YEAR))
+        assertEquals(Calendar.DECEMBER, endCal.get(Calendar.MONTH))
+        assertEquals(31, endCal.get(Calendar.DAY_OF_MONTH))
+        assertEquals(23, endCal.get(Calendar.HOUR_OF_DAY))
+        assertEquals(59, endCal.get(Calendar.MINUTE))
+        assertEquals(59, endCal.get(Calendar.SECOND))
+        assertEquals(999, endCal.get(Calendar.MILLISECOND))
+
+        assertTrue(title.contains("2026"))
+        assertEquals(15, midMonthCal.get(Calendar.DAY_OF_MONTH))
+    }
+
+    @Test
+    fun testPdfFilenamePeriodSanitization() {
+        assertEquals("December_2026", PdfReportExporter.sanitizePeriodForFilename("December 2026"))
+        assertEquals("Year_2026", PdfReportExporter.sanitizePeriodForFilename("Year 2026"))
+        assertEquals("Report", PdfReportExporter.sanitizePeriodForFilename("   "))
+    }
 }
 
 

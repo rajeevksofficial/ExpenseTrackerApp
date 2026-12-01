@@ -16,6 +16,24 @@ import java.util.Locale
 
 object PdfReportExporter {
 
+    private const val PAGE_WIDTH = 595
+    private const val PAGE_HEIGHT = 842
+    private const val MARGIN_LEFT = 36f
+    private const val MARGIN_RIGHT = 559f
+    private const val MAX_CONTENT_Y = 786f
+    private const val FOOTER_LINE_Y = 808f
+    private const val FOOTER_TEXT_Y = 824f
+    private const val CONTINUATION_TOP_Y = 66f
+    private const val ROW_HEIGHT = 18f
+
+    private const val PRIMARY_COLOR = 0xFF10B981.toInt()
+    private const val DARK_COLOR = 0xFF0F172A.toInt()
+    private const val GRAY_COLOR = 0xFF64748B.toInt()
+    private const val LIGHT_BG = 0xFFF1F5F9.toInt()
+    private const val ALT_ROW_BG = 0xFFF8FAFC.toInt()
+    private const val HEADER_BG = 0xFFE2E8F0.toInt()
+    private const val DIVIDER_COLOR = 0xFFCBD5E1.toInt()
+
     fun exportToPdf(
         context: Context,
         periodTitle: String,
@@ -23,49 +41,39 @@ object PdfReportExporter {
         categorySummaries: List<CategorySummary>
     ): File {
         val pdfDoc = PdfDocument()
-        val pageInfo = PdfDocument.PageInfo.Builder(595, 842, 1).create() // A4 size
-        val page = pdfDoc.startPage(pageInfo)
-        val canvas: Canvas = page.canvas
-
         val paint = Paint().apply { isAntiAlias = true }
-        val primaryColor = Color.parseColor("#10B981")
-        val darkColor = Color.parseColor("#0F172A")
-        val grayColor = Color.parseColor("#64748B")
-        val lightBg = Color.parseColor("#F1F5F9")
-        val altRowBg = Color.parseColor("#F8FAFC")
+        val currencySymbol = CurrencyManager.getCurrencySymbol(context)
+        val totalSpent = expenses.sumOf { it.amount }
+        val generatedDate = SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault()).format(Date())
 
-        var y = 0f
+        var pageNumber = 1
+        var page = startPage(pdfDoc, pageNumber)
+        var canvas = page.canvas
 
-        // 1. Top Header Banner
-        paint.color = primaryColor
-        canvas.drawRect(0f, 0f, 595f, 90f, paint)
+        // 1. Top Header Banner (Page 1)
+        paint.color = PRIMARY_COLOR
+        canvas.drawRect(0f, 0f, PAGE_WIDTH.toFloat(), 90f, paint)
 
-        // Title
         paint.color = Color.WHITE
         paint.textSize = 24f
         paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        canvas.drawText("Expense Tracker Report", 36f, 45f, paint)
+        canvas.drawText("Expense Tracker Report", MARGIN_LEFT, 45f, paint)
 
-        // Subtitle / Period
         paint.textSize = 13f
         paint.typeface = Typeface.DEFAULT
-        canvas.drawText("Period: $periodTitle", 36f, 68f, paint)
+        canvas.drawText("Period: $periodTitle", MARGIN_LEFT, 68f, paint)
 
-        val dateFormat = SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault())
-        val generatedDate = dateFormat.format(Date())
         paint.textAlign = Paint.Align.RIGHT
-        canvas.drawText("Generated: $generatedDate", 559f, 68f, paint)
+        canvas.drawText("Generated: $generatedDate", MARGIN_RIGHT, 68f, paint)
         paint.textAlign = Paint.Align.LEFT
 
-        y = 115f
+        var y = 112f
 
         // 2. Summary Box
-        val currencySymbol = CurrencyManager.getCurrencySymbol(context)
-        val totalSpent = expenses.sumOf { it.amount }
-        paint.color = lightBg
-        canvas.drawRoundRect(36f, y, 559f, y + 65f, 12f, 12f, paint)
+        paint.color = LIGHT_BG
+        canvas.drawRoundRect(MARGIN_LEFT, y, MARGIN_RIGHT, y + 65f, 12f, 12f, paint)
 
-        paint.color = darkColor
+        paint.color = DARK_COLOR
         paint.textSize = 11f
         paint.typeface = Typeface.DEFAULT
         canvas.drawText("TOTAL EXPENDITURE", 54f, y + 25f, paint)
@@ -74,118 +82,240 @@ object PdfReportExporter {
 
         paint.textSize = 18f
         paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        paint.color = primaryColor
+        paint.color = PRIMARY_COLOR
         canvas.drawText(String.format(Locale.US, "%s%.2f", currencySymbol, totalSpent), 54f, y + 50f, paint)
 
-        paint.color = darkColor
+        paint.color = DARK_COLOR
         canvas.drawText("${expenses.size}", 240f, y + 50f, paint)
-        val topCat = categorySummaries.firstOrNull()?.category ?: "N/A"
+        val topCat = ellipsizeText(categorySummaries.firstOrNull()?.category ?: "N/A", paint, 155f)
         canvas.drawText(topCat, 390f, y + 50f, paint)
 
-        y += 95f
+        y += 92f
 
-        // 3. Category Breakdown (Compact Table)
-        paint.color = darkColor
-        paint.textSize = 14f
-        paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        canvas.drawText("Category Breakdown", 36f, y, paint)
-        y += 15f
+        // 3. Category Breakdown (All categories, paginated if needed)
+        if (categorySummaries.isNotEmpty()) {
+            paint.color = DARK_COLOR
+            paint.textSize = 14f
+            paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            canvas.drawText("Category Breakdown", MARGIN_LEFT, y, paint)
+            y += 16f
 
-        paint.textSize = 10f
-        paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        paint.color = grayColor
-        canvas.drawText("CATEGORY", 40f, y, paint)
-        canvas.drawText("AMOUNT", 240f, y, paint)
-        canvas.drawText("SHARE (%)", 360f, y, paint)
-        y += 6f
-        paint.strokeWidth = 1f
-        paint.color = Color.parseColor("#E2E8F0")
-        canvas.drawLine(36f, y, 559f, y, paint)
-        y += 14f
+            drawCategoryTableHeader(canvas, paint, y)
+            y += 20f
 
-        paint.typeface = Typeface.DEFAULT
-        paint.color = darkColor
-        for (cat in categorySummaries.take(5)) {
-            canvas.drawText(cat.category, 40f, y, paint)
-            canvas.drawText(String.format(Locale.US, "%s%.2f", currencySymbol, cat.totalAmount), 240f, y, paint)
-            canvas.drawText(String.format(Locale.US, "%.1f%%", cat.percentage), 360f, y, paint)
+            for (cat in categorySummaries) {
+                if (y + 16f > MAX_CONTENT_Y) {
+                    drawFooter(canvas, paint, periodTitle, pageNumber)
+                    pdfDoc.finishPage(page)
+                    pageNumber++
+                    page = startPage(pdfDoc, pageNumber)
+                    canvas = page.canvas
+                    y = drawContinuationHeader(canvas, paint, periodTitle, generatedDate)
+                    drawCategoryTableHeader(canvas, paint, y)
+                    y += 20f
+                }
+
+                paint.textSize = 10f
+                paint.typeface = Typeface.DEFAULT
+                paint.color = DARK_COLOR
+                canvas.drawText(ellipsizeText(cat.category, paint, 190f), 40f, y, paint)
+                canvas.drawText(String.format(Locale.US, "%s%.2f", currencySymbol, cat.totalAmount), 240f, y, paint)
+                canvas.drawText(String.format(Locale.US, "%.1f%%", cat.percentage), 360f, y, paint)
+                y += 16f
+            }
+
             y += 16f
         }
 
-        y += 20f
+        // 4. Itemized Transaction Table (All transactions across multiple pages)
+        if (y + 58f > MAX_CONTENT_Y) {
+            drawFooter(canvas, paint, periodTitle, pageNumber)
+            pdfDoc.finishPage(page)
+            pageNumber++
+            page = startPage(pdfDoc, pageNumber)
+            canvas = page.canvas
+            y = drawContinuationHeader(canvas, paint, periodTitle, generatedDate)
+        }
 
-        // 4. Itemized Transaction Table
-        paint.color = darkColor
+        paint.color = DARK_COLOR
         paint.textSize = 14f
         paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        canvas.drawText("Itemized Expenses", 36f, y, paint)
+        canvas.drawText("Itemized Expenses (${expenses.size})", MARGIN_LEFT, y, paint)
         y += 18f
 
-        // Table Header
-        paint.color = Color.parseColor("#E2E8F0")
-        canvas.drawRect(36f, y - 12f, 559f, y + 8f, paint)
-
-        paint.color = darkColor
-        paint.textSize = 10f
-        paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        canvas.drawText("DATE", 44f, y, paint)
-        canvas.drawText("DESCRIPTION", 130f, y, paint)
-        canvas.drawText("CATEGORY", 310f, y, paint)
-        canvas.drawText("PAYMENT", 430f, y, paint)
-        paint.textAlign = Paint.Align.RIGHT
-        canvas.drawText("AMOUNT", 551f, y, paint)
-        paint.textAlign = Paint.Align.LEFT
+        drawTransactionsTableHeader(canvas, paint, y)
         y += 16f
 
         val itemDateFormat = SimpleDateFormat("dd/MM/yyyy", Locale.getDefault())
-        paint.typeface = Typeface.DEFAULT
-
         var isAlt = false
-        for (exp in expenses.take(24)) {
+
+        for (exp in expenses) {
+            if (y + ROW_HEIGHT > MAX_CONTENT_Y) {
+                drawFooter(canvas, paint, periodTitle, pageNumber)
+                pdfDoc.finishPage(page)
+                pageNumber++
+                page = startPage(pdfDoc, pageNumber)
+                canvas = page.canvas
+                y = drawContinuationHeader(canvas, paint, periodTitle, generatedDate)
+                drawTransactionsTableHeader(canvas, paint, y)
+                y += 16f
+                isAlt = false
+            }
+
             if (isAlt) {
-                paint.color = altRowBg
-                canvas.drawRect(36f, y - 11f, 559f, y + 5f, paint)
+                paint.color = ALT_ROW_BG
+                canvas.drawRect(MARGIN_LEFT, y - 11f, MARGIN_RIGHT, y + 5f, paint)
             }
             isAlt = !isAlt
 
-            paint.color = darkColor
-            canvas.drawText(itemDateFormat.format(Date(exp.date)), 44f, y, paint)
-            val desc = if (exp.title.length > 25) exp.title.substring(0, 23) + "..." else exp.title
-            canvas.drawText(desc, 130f, y, paint)
-            canvas.drawText(exp.category, 310f, y, paint)
-            canvas.drawText(exp.paymentMethod, 430f, y, paint)
+            paint.textSize = 9.5f
+            paint.typeface = Typeface.DEFAULT
+            paint.color = DARK_COLOR
+            canvas.drawText(itemDateFormat.format(Date(exp.date)), 42f, y, paint)
+            canvas.drawText(ellipsizeText(exp.title, paint, 172f), 112f, y, paint)
+            canvas.drawText(ellipsizeText(exp.category, paint, 102f), 290f, y, paint)
+            canvas.drawText(ellipsizeText(exp.paymentMethod, paint, 72f), 398f, y, paint)
 
-            paint.color = primaryColor
+            paint.color = PRIMARY_COLOR
             paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             paint.textAlign = Paint.Align.RIGHT
-            canvas.drawText(String.format(Locale.US, "%s%.2f", currencySymbol, exp.amount), 551f, y, paint)
+            canvas.drawText(String.format(Locale.US, "%s%.2f", currencySymbol, exp.amount), 553f, y, paint)
             paint.textAlign = Paint.Align.LEFT
             paint.typeface = Typeface.DEFAULT
 
-            y += 18f
-            if (y > 800f) break
+            y += ROW_HEIGHT
         }
 
-        // Footer line
-        paint.color = Color.parseColor("#CBD5E1")
-        canvas.drawLine(36f, 810f, 559f, 810f, paint)
-        paint.textSize = 9f
-        paint.color = grayColor
-        canvas.drawText("Expense Tracker • Automated Report Generator", 36f, 825f, paint)
+        // Grand Total Row at end of transactions table
+        if (expenses.isNotEmpty()) {
+            if (y + 24f > MAX_CONTENT_Y) {
+                drawFooter(canvas, paint, periodTitle, pageNumber)
+                pdfDoc.finishPage(page)
+                pageNumber++
+                page = startPage(pdfDoc, pageNumber)
+                canvas = page.canvas
+                y = drawContinuationHeader(canvas, paint, periodTitle, generatedDate)
+            }
 
+            paint.strokeWidth = 1f
+            paint.color = DIVIDER_COLOR
+            canvas.drawLine(MARGIN_LEFT, y - 4f, MARGIN_RIGHT, y - 4f, paint)
+            y += 12f
+
+            paint.textSize = 10.5f
+            paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            paint.color = DARK_COLOR
+            val label = "TOTAL (${expenses.size} transaction${if (expenses.size == 1) "" else "s"})"
+            canvas.drawText(label, 42f, y, paint)
+
+            paint.color = PRIMARY_COLOR
+            paint.textAlign = Paint.Align.RIGHT
+            canvas.drawText(String.format(Locale.US, "%s%.2f", currencySymbol, totalSpent), 553f, y, paint)
+            paint.textAlign = Paint.Align.LEFT
+        }
+
+        drawFooter(canvas, paint, periodTitle, pageNumber)
         pdfDoc.finishPage(page)
 
         // Save File
         val reportsDir = File(context.cacheDir, "reports")
         if (!reportsDir.exists()) reportsDir.mkdirs()
 
-        val fileName = "Expense_Report_${System.currentTimeMillis()}.pdf"
+        val safePeriod = sanitizePeriodForFilename(periodTitle)
+        val fileName = "Expense_Report_${safePeriod}_${System.currentTimeMillis()}.pdf"
         val file = File(reportsDir, fileName)
         FileOutputStream(file).use { out ->
             pdfDoc.writeTo(out)
         }
         pdfDoc.close()
         return file
+    }
+
+    private fun startPage(pdfDoc: PdfDocument, pageNumber: Int): PdfDocument.Page {
+        val pageInfo = PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, pageNumber).create()
+        return pdfDoc.startPage(pageInfo)
+    }
+
+    private fun drawContinuationHeader(
+        canvas: Canvas,
+        paint: Paint,
+        periodTitle: String,
+        generatedDate: String
+    ): Float {
+        paint.color = PRIMARY_COLOR
+        canvas.drawRect(0f, 0f, PAGE_WIDTH.toFloat(), 44f, paint)
+
+        paint.color = Color.WHITE
+        paint.textSize = 13f
+        paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        canvas.drawText("Expense Tracker Report • $periodTitle", MARGIN_LEFT, 27f, paint)
+
+        paint.textSize = 10f
+        paint.typeface = Typeface.DEFAULT
+        paint.textAlign = Paint.Align.RIGHT
+        canvas.drawText("Generated: $generatedDate", MARGIN_RIGHT, 27f, paint)
+        paint.textAlign = Paint.Align.LEFT
+
+        return CONTINUATION_TOP_Y
+    }
+
+    private fun drawCategoryTableHeader(canvas: Canvas, paint: Paint, y: Float) {
+        paint.textSize = 10f
+        paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        paint.color = GRAY_COLOR
+        canvas.drawText("CATEGORY", 40f, y, paint)
+        canvas.drawText("AMOUNT", 240f, y, paint)
+        canvas.drawText("SHARE (%)", 360f, y, paint)
+        paint.strokeWidth = 1f
+        paint.color = HEADER_BG
+        canvas.drawLine(MARGIN_LEFT, y + 6f, MARGIN_RIGHT, y + 6f, paint)
+    }
+
+    private fun drawTransactionsTableHeader(canvas: Canvas, paint: Paint, y: Float) {
+        paint.color = HEADER_BG
+        canvas.drawRect(MARGIN_LEFT, y - 12f, MARGIN_RIGHT, y + 8f, paint)
+
+        paint.color = DARK_COLOR
+        paint.textSize = 9.5f
+        paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        canvas.drawText("DATE", 42f, y, paint)
+        canvas.drawText("DESCRIPTION", 112f, y, paint)
+        canvas.drawText("CATEGORY", 290f, y, paint)
+        canvas.drawText("PAYMENT", 398f, y, paint)
+        paint.textAlign = Paint.Align.RIGHT
+        canvas.drawText("AMOUNT", 553f, y, paint)
+        paint.textAlign = Paint.Align.LEFT
+    }
+
+    private fun drawFooter(canvas: Canvas, paint: Paint, periodTitle: String, pageNumber: Int) {
+        paint.strokeWidth = 1f
+        paint.color = DIVIDER_COLOR
+        canvas.drawLine(MARGIN_LEFT, FOOTER_LINE_Y, MARGIN_RIGHT, FOOTER_LINE_Y, paint)
+
+        paint.textSize = 9f
+        paint.typeface = Typeface.DEFAULT
+        paint.color = GRAY_COLOR
+        canvas.drawText("Expense Tracker • $periodTitle", MARGIN_LEFT, FOOTER_TEXT_Y, paint)
+
+        paint.textAlign = Paint.Align.RIGHT
+        canvas.drawText("Page $pageNumber", MARGIN_RIGHT, FOOTER_TEXT_Y, paint)
+        paint.textAlign = Paint.Align.LEFT
+    }
+
+    internal fun ellipsizeText(text: String, paint: Paint, maxWidth: Float): String {
+        if (text.isEmpty() || paint.measureText(text) <= maxWidth) return text
+        val ellipsis = "..."
+        val ellipsisWidth = paint.measureText(ellipsis)
+        val available = (maxWidth - ellipsisWidth).coerceAtLeast(0f)
+        val count = paint.breakText(text, true, available, null)
+        return if (count > 0) text.substring(0, count) + ellipsis else ellipsis
+    }
+
+    internal fun sanitizePeriodForFilename(periodTitle: String): String {
+        val cleaned = periodTitle.trim()
+            .replace(Regex("[^A-Za-z0-9]+"), "_")
+            .trim('_')
+        return cleaned.ifEmpty { "Report" }
     }
 
     fun openOrSharePdf(context: Context, file: File) {

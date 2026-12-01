@@ -226,62 +226,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun getDateRange(): Triple<Long, Long, String> {
-        val cal = calendar.clone() as Calendar
-
-        return when (currentPeriod) {
-            ViewPeriod.DAILY -> {
-                cal.set(Calendar.HOUR_OF_DAY, 0)
-                cal.set(Calendar.MINUTE, 0)
-                cal.set(Calendar.SECOND, 0)
-                cal.set(Calendar.MILLISECOND, 0)
-                val start = cal.timeInMillis
-
-                cal.set(Calendar.HOUR_OF_DAY, 23)
-                cal.set(Calendar.MINUTE, 59)
-                cal.set(Calendar.SECOND, 59)
-                cal.set(Calendar.MILLISECOND, 999)
-                val end = cal.timeInMillis
-
-                val titleFormat = SimpleDateFormat("EEEE, dd MMM yyyy", Locale.getDefault())
-                Triple(start, end, titleFormat.format(cal.time))
-            }
-            ViewPeriod.MONTHLY -> {
-                cal.set(Calendar.DAY_OF_MONTH, 1)
-                cal.set(Calendar.HOUR_OF_DAY, 0)
-                cal.set(Calendar.MINUTE, 0)
-                cal.set(Calendar.SECOND, 0)
-                cal.set(Calendar.MILLISECOND, 0)
-                val start = cal.timeInMillis
-
-                cal.set(Calendar.DAY_OF_MONTH, cal.getActualMaximum(Calendar.DAY_OF_MONTH))
-                cal.set(Calendar.HOUR_OF_DAY, 23)
-                cal.set(Calendar.MINUTE, 59)
-                cal.set(Calendar.SECOND, 59)
-                cal.set(Calendar.MILLISECOND, 999)
-                val end = cal.timeInMillis
-
-                val titleFormat = SimpleDateFormat("MMMM yyyy", Locale.getDefault())
-                Triple(start, end, titleFormat.format(cal.time))
-            }
-            ViewPeriod.YEARLY -> {
-                cal.set(Calendar.DAY_OF_YEAR, 1)
-                cal.set(Calendar.HOUR_OF_DAY, 0)
-                cal.set(Calendar.MINUTE, 0)
-                cal.set(Calendar.SECOND, 0)
-                cal.set(Calendar.MILLISECOND, 0)
-                val start = cal.timeInMillis
-
-                cal.set(Calendar.DAY_OF_YEAR, cal.getActualMaximum(Calendar.DAY_OF_YEAR))
-                cal.set(Calendar.HOUR_OF_DAY, 23)
-                cal.set(Calendar.MINUTE, 59)
-                cal.set(Calendar.SECOND, 59)
-                cal.set(Calendar.MILLISECOND, 999)
-                val end = cal.timeInMillis
-
-                val year = cal.get(Calendar.YEAR)
-                Triple(start, end, "Year $year")
-            }
-        }
+        return getPeriodDateRange(calendar, currentPeriod)
     }
 
     private fun getMonthColor(monthIndex: Int): Int {
@@ -830,9 +775,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun exportPdfReport() {
-        val (startTime, endTime, periodTitle) = getDateRange()
+        val (startTime, endTime, periodTitle) = if (currentPeriod == ViewPeriod.YEARLY) {
+            getPeriodDateRange(calendar, ViewPeriod.YEARLY)
+        } else {
+            getMonthDateRange(calendar)
+        }
         val expenses = dbHelper.getExpensesByDateRange(startTime, endTime)
-        val summaries = dbHelper.getCategorySummary(startTime, endTime)
+        val summaries = dbHelper.getCategorySummaryFromExpenses(expenses)
 
         if (expenses.isEmpty()) {
             Toast.makeText(this, "No expenses to export for $periodTitle", Toast.LENGTH_SHORT).show()
@@ -841,7 +790,11 @@ class MainActivity : AppCompatActivity() {
 
         try {
             val file = PdfReportExporter.exportToPdf(this, periodTitle, expenses, summaries)
-            Toast.makeText(this, "PDF generated: ${file.name}", Toast.LENGTH_SHORT).show()
+            Toast.makeText(
+                this,
+                "PDF generated for $periodTitle (${expenses.size} transaction${if (expenses.size == 1) "" else "s"})",
+                Toast.LENGTH_SHORT
+            ).show()
             PdfReportExporter.openOrSharePdf(this, file)
         } catch (e: Exception) {
             Toast.makeText(this, "Error generating PDF: ${e.message}", Toast.LENGTH_LONG).show()
@@ -1068,6 +1021,69 @@ class MainActivity : AppCompatActivity() {
     }
 
     companion object {
+        fun getPeriodDateRange(baseCalendar: Calendar, period: ViewPeriod): Triple<Long, Long, String> {
+            val cal = baseCalendar.clone() as Calendar
+
+            return when (period) {
+                ViewPeriod.DAILY -> {
+                    cal.set(Calendar.HOUR_OF_DAY, 0)
+                    cal.set(Calendar.MINUTE, 0)
+                    cal.set(Calendar.SECOND, 0)
+                    cal.set(Calendar.MILLISECOND, 0)
+                    val start = cal.timeInMillis
+
+                    cal.set(Calendar.HOUR_OF_DAY, 23)
+                    cal.set(Calendar.MINUTE, 59)
+                    cal.set(Calendar.SECOND, 59)
+                    cal.set(Calendar.MILLISECOND, 999)
+                    val end = cal.timeInMillis
+
+                    val titleFormat = SimpleDateFormat("EEEE, dd MMM yyyy", Locale.getDefault())
+                    Triple(start, end, titleFormat.format(cal.time))
+                }
+                ViewPeriod.MONTHLY -> {
+                    cal.set(Calendar.DAY_OF_MONTH, 1)
+                    cal.set(Calendar.HOUR_OF_DAY, 0)
+                    cal.set(Calendar.MINUTE, 0)
+                    cal.set(Calendar.SECOND, 0)
+                    cal.set(Calendar.MILLISECOND, 0)
+                    val start = cal.timeInMillis
+
+                    cal.set(Calendar.DAY_OF_MONTH, cal.getActualMaximum(Calendar.DAY_OF_MONTH))
+                    cal.set(Calendar.HOUR_OF_DAY, 23)
+                    cal.set(Calendar.MINUTE, 59)
+                    cal.set(Calendar.SECOND, 59)
+                    cal.set(Calendar.MILLISECOND, 999)
+                    val end = cal.timeInMillis
+
+                    val titleFormat = SimpleDateFormat("MMMM yyyy", Locale.getDefault())
+                    Triple(start, end, titleFormat.format(cal.time))
+                }
+                ViewPeriod.YEARLY -> {
+                    cal.set(Calendar.DAY_OF_YEAR, 1)
+                    cal.set(Calendar.HOUR_OF_DAY, 0)
+                    cal.set(Calendar.MINUTE, 0)
+                    cal.set(Calendar.SECOND, 0)
+                    cal.set(Calendar.MILLISECOND, 0)
+                    val start = cal.timeInMillis
+
+                    cal.set(Calendar.DAY_OF_YEAR, cal.getActualMaximum(Calendar.DAY_OF_YEAR))
+                    cal.set(Calendar.HOUR_OF_DAY, 23)
+                    cal.set(Calendar.MINUTE, 59)
+                    cal.set(Calendar.SECOND, 59)
+                    cal.set(Calendar.MILLISECOND, 999)
+                    val end = cal.timeInMillis
+
+                    val year = cal.get(Calendar.YEAR)
+                    Triple(start, end, "Year $year")
+                }
+            }
+        }
+
+        fun getMonthDateRange(baseCalendar: Calendar): Triple<Long, Long, String> {
+            return getPeriodDateRange(baseCalendar, ViewPeriod.MONTHLY)
+        }
+
         fun matchesSearch(expense: Expense, query: String): Boolean {
             if (query.isBlank()) return true
             val q = query.trim().lowercase(Locale.ROOT)
